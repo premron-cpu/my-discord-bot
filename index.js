@@ -348,14 +348,35 @@ client.on("interactionCreate", async interaction => {
       }
 
       if (interaction.commandName === "check") {
-        await interaction.deferReply({ ephemeral: false });
-        const member = interaction.options.getMember("member");
-        const profile = db.profiles[interaction.guildId][member.id];
-        if (!profile) return interaction.editReply(`❌ ${member} has no Roblox account saved. They must complete Roblox verification first.`);
+        await interaction.deferReply();
+
+        // Resolve the selected Discord user reliably.
+        const selectedUser = interaction.options.getUser("member", true);
+        const member = await interaction.guild.members.fetch(selectedUser.id).catch(() => null);
+        if (!member) {
+          return interaction.editReply("❌ I couldn't find that member in this server.");
+        }
+
+        // The username-only verification flow saves this profile by Discord user ID.
+        const profile = db.profiles[interaction.guildId]?.[selectedUser.id];
+        if (!profile?.robloxId) {
+          return interaction.editReply(`❌ ${member} has no Roblox account saved. They must enter their Roblox username through the verification panel first.`);
+        }
+
         const robloxUser = await robloxUserById(profile.robloxId);
-        if (!robloxUser) return interaction.editReply("❌ The saved Roblox account could not be found.");
-        const friends = await getFriends(profile.robloxId);
-        const enemyMap = db.enemies[interaction.guildId];
+        if (!robloxUser?.id) {
+          return interaction.editReply("❌ I couldn't retrieve the saved Roblox account. The account may no longer be available, or Roblox may be temporarily unavailable.");
+        }
+
+        let friends;
+        try {
+          friends = await getFriends(profile.robloxId);
+        } catch (error) {
+          console.error("Roblox friends lookup failed for", profile.robloxId, error);
+          return interaction.editReply("❌ I found the saved Roblox account, but Roblox wouldn't return its friends list right now. Please try again later.");
+        }
+
+        const enemyMap = db.enemies[interaction.guildId] || {};
         const matches = friends.filter(friend => enemyMap[String(friend.id)]);
         const embed = themedEmbed(
           matches.length ? "🚨 ENEMY CONNECTION DETECTED" : "🛡️ NO ENEMY CONNECTION FOUND",
@@ -363,12 +384,12 @@ client.on("interactionCreate", async interaction => {
             ? `${member} (**${robloxUser.name}**) is connected to **${matches.length}** account(s) on the clan enemy list.`
             : `${member} (**${robloxUser.name}**) has no detected friends on the current enemy list.`,
           matches.length ? THEME.danger : THEME.success
-        )
-          .addFields(
-            { name: "👤 Discord member", value: `${member}`, inline: true },
-            { name: "🎮 Roblox account", value: `[${robloxUser.name}](https://www.roblox.com/users/${robloxUser.id}/profile)`, inline: true },
-            { name: "🔎 Friends checked", value: `${friends.length}`, inline: true }
-          );
+        ).addFields(
+          { name: "👤 Discord member", value: `${member}`, inline: true },
+          { name: "🎮 Roblox account", value: `[${robloxUser.name}](https://www.roblox.com/users/${robloxUser.id}/profile)`, inline: true },
+          { name: "🔎 Friends checked", value: `${friends.length}`, inline: true }
+        );
+
         if (matches.length) {
           const avatar = await getAvatarUrl(matches[0].id);
           if (avatar) embed.setThumbnail(avatar);
@@ -378,7 +399,7 @@ client.on("interactionCreate", async interaction => {
           }).join("\n\n");
           embed.addFields({ name: `🚫 Exact Enemy Matches (${matches.length})`, value: matchList.slice(0, 1024) });
         }
-        if (friends.length >= 200) embed.addFields({ name: "Note", value: "Roblox returned a large friend list. The bot checked the full list returned by the endpoint." });
+
         return interaction.editReply({ embeds: [embed] });
       }
     }
