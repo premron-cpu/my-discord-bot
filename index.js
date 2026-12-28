@@ -19,7 +19,6 @@ const {
 
 const fs = require("fs");
 const path = require("path");
-const crypto = require("crypto");
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
@@ -197,12 +196,6 @@ function verifyPanelRow() {
   );
 }
 
-function ownershipConfirmRow() {
-  return new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId("verification_confirm_ownership").setLabel("I've added the code — verify me").setStyle(ButtonStyle.Primary)
-  );
-}
-
 function applicationStartRow() {
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId("application_begin").setLabel("Start clan application").setStyle(ButtonStyle.Success)
@@ -274,10 +267,10 @@ client.on("interactionCreate", async interaction => {
         const panel = themedEmbed(
           "✦ CLAN VERIFICATION",
           [
-            "Welcome! Before entering the clan, complete the two-stage access process below.",
+            "Welcome! Enter your Roblox username, then complete the clan application below.",
             "",
-            "**01 — ROBLOX OWNERSHIP**",
-            "Link your Roblox profile by proving you own the account. Your profile will be saved for clan security checks.",
+            "**01 — ROBLOX ACCOUNT**",
+            "Enter your Roblox username. We will look up the account and save its profile for clan security checks.",
             "",
             "**02 — CLAN APPLICATION**",
             "Answer the application questions so the moderators can get to know you.",
@@ -287,7 +280,7 @@ client.on("interactionCreate", async interaction => {
           ].join("\n"),
           THEME.primary
         ).addFields(
-          { name: "🔐 Account security", value: "Never share your Roblox password or cookies. Verification uses a temporary code on your Roblox profile.", inline: false },
+          { name: "🎮 Roblox account", value: "Enter your Roblox username. No password, cookie, or profile-description code is required.", inline: false },
           { name: "📌 Need help?", value: "If you run into an issue, contact a moderator.", inline: false }
         );
         await channel.send({ embeds: [panel], components: [verifyPanelRow()] });
@@ -398,37 +391,6 @@ client.on("interactionCreate", async interaction => {
         return interaction.showModal(modal);
       }
 
-      if (interaction.customId === "verification_confirm_ownership") {
-        await interaction.deferReply({ ephemeral: true });
-        const pending = db.pendingVerifications[interaction.guildId][interaction.user.id];
-        if (!pending) return interaction.editReply("❌ No pending Roblox verification was found. Tap Verify again to restart.");
-        const currentUser = await robloxUserById(pending.robloxId);
-        if (!currentUser) return interaction.editReply("❌ I couldn't retrieve that Roblox profile. Please try again later.");
-        if (!String(currentUser.description || "").includes(pending.code)) {
-          return interaction.editReply("❌ I couldn't find your verification code in your Roblox profile's About/Description. Add the exact code, save your profile, then tap the button again.");
-        }
-
-        db.profiles[interaction.guildId][interaction.user.id] = {
-          robloxId: pending.robloxId,
-          username: currentUser.name,
-          displayName: currentUser.displayName || currentUser.name,
-          verifiedAt: new Date().toISOString()
-        };
-        delete db.pendingVerifications[interaction.guildId][interaction.user.id];
-        saveData();
-
-        const questions = db.questions[interaction.guildId];
-        if (!questions.length) {
-          return interaction.editReply("✅ Roblox ownership verified and your profile has been saved. The clan application questions have not been configured yet. Please contact a moderator.");
-        }
-        const verifiedEmbed = themedEmbed(
-          "✅ ROBLOX ACCOUNT VERIFIED",
-          `Your Roblox account **${currentUser.name}** has been successfully verified and saved.\n\nYour next step is the clan application. Your server role will only change after moderator approval.`,
-          THEME.success
-        ).addFields({ name: "🎮 Saved profile", value: `[View ${currentUser.name}'s Roblox profile](https://www.roblox.com/users/${currentUser.id}/profile)`, inline: false });
-        return interaction.editReply({ embeds: [verifiedEmbed], components: [applicationStartRow()] });
-      }
-
       if (interaction.customId === "application_begin") {
         if (!db.profiles[interaction.guildId][interaction.user.id]) {
           return interaction.reply({ content: "❌ Verify your Roblox account first.", ephemeral: true });
@@ -503,27 +465,49 @@ client.on("interactionCreate", async interaction => {
     if (interaction.isModalSubmit()) {
       if (interaction.customId === "verification_username_modal") {
         await interaction.deferReply({ ephemeral: true });
+
         const username = cleanText(interaction.fields.getTextInputValue("roblox_username"), 50);
         const user = await robloxUserId(username);
-        if (!user) return interaction.editReply(`❌ I couldn't find a Roblox account named **${username}**.`);
-        const code = `JJS-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
-        db.pendingVerifications[interaction.guildId][interaction.user.id] = {
+
+        if (!user) {
+          return interaction.editReply(`❌ I couldn't find a Roblox account named **${username}**. Please check the username and try again.`);
+        }
+
+        // Username-only linking: this confirms the account exists, not that the Discord
+        // member owns it. No profile description code or ownership confirmation is used.
+        db.profiles[interaction.guildId][interaction.user.id] = {
           robloxId: user.id,
           username: user.name,
-          code,
-          createdAt: new Date().toISOString()
+          displayName: user.displayName || user.name,
+          verifiedAt: new Date().toISOString(),
+          verificationMethod: "username_only"
         };
+
+        delete db.pendingVerifications[interaction.guildId][interaction.user.id];
         saveData();
-        const ownershipEmbed = themedEmbed(
-          "🔐 PROVE ROBLOX ACCOUNT OWNERSHIP",
-          `Roblox account found: **[${user.name}](https://www.roblox.com/users/${user.id}/profile)**\n\nTo confirm that this account belongs to you, complete these steps:`,
-          THEME.warning
-        ).addFields(
-          { name: "STEP 01 • OPEN PROFILE", value: `[Open your Roblox profile](https://www.roblox.com/users/${user.id}/profile)`, inline: false },
-          { name: "STEP 02 • ADD YOUR TEMPORARY CODE", value: `Place this exact code in your profile's About/Description and save it:\n\n**\`${code}\`**`, inline: false },
-          { name: "STEP 03 • CONFIRM", value: "Come back here and press **I've added the code**. You can remove the code from your profile after verification.", inline: false }
-        ).setFooter({ text: `${BRAND_NAME} • Never share your password or account cookies` });
-        return interaction.editReply({ embeds: [ownershipEmbed], components: [ownershipConfirmRow()] });
+
+        const questions = db.questions[interaction.guildId];
+        const verifiedEmbed = themedEmbed(
+          "✅ ROBLOX ACCOUNT SAVED",
+          `The Roblox account **${user.name}** has been found and saved to your Discord profile.\n\nYour next step is the clan application. Your server role will only change after moderator approval.`,
+          THEME.success
+        ).addFields({
+          name: "🎮 Saved profile",
+          value: `[View ${user.name}'s Roblox profile](https://www.roblox.com/users/${user.id}/profile)`,
+          inline: false
+        });
+
+        if (!questions.length) {
+          return interaction.editReply({
+            embeds: [verifiedEmbed],
+            content: "⚠️ Your Roblox account has been saved, but the clan application questions have not been configured yet. Please contact a moderator."
+          });
+        }
+
+        return interaction.editReply({
+          embeds: [verifiedEmbed],
+          components: [applicationStartRow()]
+        });
       }
 
       if (interaction.customId === "application_answer_modal") {
